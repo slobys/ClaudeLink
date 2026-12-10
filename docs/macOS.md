@@ -61,6 +61,20 @@ API HTTP 401 只说明 HTTPS 请求到达服务，不能证明账户授权。Cla
 
 当前用户可写的安装目录支持“安装并重启”。若管理员管理的“应用程序”目录不可写，会打开已验证更新目录，提示拖入覆盖；不会静默提权覆盖系统目录。DMG 内直接运行时请先拖入安装目录。没有 Apple 公证时，更新后的系统安全确认仍以 macOS 提示为准。
 
+## 生成经过 Apple 公证的测试包
+
+仓库维护者在 GitHub Actions 的 `macos-signing` 环境中配置下列 Secrets，再手动运行 **macOS native clients**，选择测试分支并启用 `notarize`。
+
+| Secret | 内容 |
+| --- | --- |
+| `MACOS_SIGN_IDENTITY` | Developer ID Application 证书的完整名称 |
+| `MACOS_SIGN_P12_BASE64` | 含对应私钥的 PKCS#12 导出文件的 Base64 内容 |
+| `MACOS_SIGN_P12_PASSWORD` | 该导出文件的密码 |
+| `MACOS_NOTARY_KEY_BASE64` | 用于公证的团队 API 私钥文件的 Base64 内容 |
+| `MACOS_NOTARY_KEY_ID`、`MACOS_NOTARY_ISSUER_ID` | 该团队 API 密钥的 Key ID 和 Issuer ID |
+
+构建在临时钥匙串导入证书，从内核和辅助进程开始签名，再签应用。Apple 接受公证后，应用和 DMG 均验证附加的票据。测试包从该次 Actions 运行的附件下载，凭据只通过 Secrets 配置。
+
 ## 验证边界
 
 原生 CI 验证两种架构编译、节点桥接、官方内核配置、钥匙串加密、签名拒绝、root 后台的本地代理生命周期与恢复以及原生页面渲染。CI 的后台测试只访问回环地址，不更改物理网卡、系统时区或默认路由。真实节点、用户 Mac 的 TUN 路由、管理员授权界面、Claude 登录与完整更新覆盖流程需要在用户 Mac 上实测；不能用 CI 构建成功替代这些结论。

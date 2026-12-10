@@ -4,10 +4,16 @@ on:
     branches: ['**']
     paths: ['src/**', 'scripts/**', 'design/**', '.github/workflows/macos.yml']
   workflow_dispatch:
+    inputs:
+      notarize:
+        description: 'Build Developer ID signed and notarized test packages'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   macos:
+    if: ${{ !inputs.notarize }}
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +39,45 @@ jobs:
         if: always()
         with:
           name: ClaudeLink-macos-${{ matrix.arch }}-evidence
+          path: |
+            artifacts/macos-${{ matrix.arch }}/*-results.json
+            artifacts/macos-${{ matrix.arch }}/ui/*.png
+            artifacts/macos-${{ matrix.arch }}/ui/ui-results.json
+          retention-days: 14
+  macos-signed:
+    if: ${{ inputs.notarize }}
+    environment: macos-signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Sign, test and notarize Mac app and disk image
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          MACOS_SIGN_P12_BASE64: ${{ secrets.MACOS_SIGN_P12_BASE64 }}
+          MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
+          MACOS_NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_BASE64 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: bash scripts/build-macos-signed.sh '${{ matrix.arch }}'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ClaudeLink-macos-${{ matrix.arch }}-notarized
+          path: |
+            artifacts/ClaudeLink-*-macos-${{ matrix.arch }}.*
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ClaudeLink-macos-${{ matrix.arch }}-notarized-evidence
           path: |
             artifacts/macos-${{ matrix.arch }}/*-results.json
             artifacts/macos-${{ matrix.arch }}/ui/*.png
