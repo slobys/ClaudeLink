@@ -11,6 +11,44 @@ import Darwin
             AppPaths.root=TemporaryData.systemTemp.appendingPathComponent("ClaudeLink-tests-"+UUID().uuidString)
             defer { TemporaryData.remove(AppPaths.root, under: TemporaryData.systemTemp, prefix: "ClaudeLink-tests-") }
             let defaults=Settings()
+            let currentProcess = getpid()
+            let initialStamp = ProcessStamp.read(currentProcess)
+            let oldZone = ProcessInfo.processInfo.environment["TZ"]
+            let oldLocale = ProcessInfo.processInfo.environment["LC_ALL"]
+            setenv("TZ", "America/Los_Angeles", 1)
+            setenv("LC_ALL", "zh_CN.UTF-8", 1)
+            let changedStamp = ProcessStamp.read(currentProcess)
+            if let oldZone { setenv("TZ", oldZone, 1) } else { unsetenv("TZ") }
+            if let oldLocale { setenv("LC_ALL", oldLocale, 1) } else { unsetenv("LC_ALL") }
+            try check(initialStamp != nil && initialStamp == changedStamp && ProcessStamp.read(-1) == nil,
+                      "Launcher process identity is stable when timezone and locale change")
+
+            let loopbackNode = ProxyNode(Id: "session-fixture", Name: "Loopback fixture", GroupId: "manual",
+                                         OutboundJson: #"{"type":"http","server":"127.0.0.1","server_port":1}"#)
+            var local = defaults
+            local.LaunchTarget = "cli"
+            local.TunEnabled = false
+            local.DisableIPv6 = false
+            local.MatchTimeZone = false
+            local.ProxyPort = try NodeLatency.freePort()
+            local.Nodes = [loopbackNode]
+            let localSession = Session()
+            do {
+                try await localSession.start(node: loopbackNode, settings: local)
+                try check(localSession.running, "Application session starts its bundled mixed proxy on loopback")
+                try await localSession.stop()
+                try check(!localSession.running, "Application session stops its bundled mixed proxy")
+            } catch {
+                try? await localSession.stop()
+                throw error
+            }
+
+            let latencyProbe = NodeLatencyProbe()
+            var startedLatency = false
+            try await latencyProbe.run([loopbackNode], [loopbackNode]) { _, state, _ in
+                if state == .running { startedLatency = true }
+            }
+            try check(startedLatency, "Application latency path writes its workspace and launches the bundled guardian")
             let facts=DiagnosisFacts(ApiCode:401, WebCode:403, SignInCode:200, OAuthCode:200, ApiFailure:"fixture-private-value",
                 Connected:true, HasReport:true, StartFailed:false, RecoveryPending:false, StrictPending:true, HasNodes:true, ApiReachable:true)
             let diagnosis=try await DiagnosisReply.read(facts)

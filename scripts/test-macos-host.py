@@ -20,9 +20,9 @@ mailbox.mkdir(mode=0o700, exist_ok=True)
 port=17992
 config={'log':{'level':'warn'},'inbounds':[{'type':'mixed','listen':'127.0.0.1','listen_port':port}], 'outbounds':[{'type':'direct','tag':'direct'}]}
 (mailbox/'config.json').write_text(json.dumps(config)); os.chmod(mailbox/'config.json',0o600)
-stamp=subprocess.check_output(['/bin/ps','-p',str(os.getpid()),'-o','lstart='],text=True).strip()
+stamp=lambda pid: subprocess.check_output(['/bin/ps','-x','-p',str(pid),'-o','lstart='],text=True,env={'LC_ALL':'C','TZ':'UTC0'}).strip()
 nonce=uuid.uuid4().hex+uuid.uuid4().hex
-control={'parent':os.getpid(),'parentStamp':stamp,'mailbox':str(mailbox.resolve()),'nonce':nonce,'port':port,'disableIPv6':False}
+control={'parent':os.getpid(),'parentStamp':stamp(os.getpid()),'mailbox':str(mailbox.resolve()),'nonce':nonce,'port':port,'disableIPv6':False}
 (mailbox/'control.json').write_text(json.dumps(control)); os.chmod(mailbox/'control.json',0o600)
 for directory in [stage.parent.parent,stage.parent,stage]:
     subprocess.run(['sudo','mkdir','-p',str(directory)],check=True)
@@ -61,7 +61,7 @@ for scenario in ['parent-exit','host-crash']:
     guardian=subprocess.Popen(['/bin/sleep','45']) if scenario=='parent-exit' else None
     parent=guardian.pid if guardian else os.getpid()
     control['parent']=parent
-    control['parentStamp']=subprocess.check_output(['/bin/ps','-p',str(parent),'-o','lstart='],text=True).strip()
+    control['parentStamp']=stamp(parent)
     (mailbox/'control.json').write_text(json.dumps(control)); (mailbox/'stop').write_text('not-the-nonce')
     for src,name,mode in [(app/'Contents/Resources/sing-box','sing-box','755'),(app/'Contents/Helpers/ClaudeLinkHost','ClaudeLinkHost','755'),(mailbox/'config.json','config.json','600'),(mailbox/'control.json','control.json','600')]:
         subprocess.run(['sudo','install','-m',mode,str(src),str(recovery_stage/name)],check=True)

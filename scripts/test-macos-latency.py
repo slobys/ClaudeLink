@@ -117,7 +117,7 @@ def launch(nodes, all_nodes, owner):
     root.mkdir(mode=0o700)
     roots.append(root)
     (root / "config.json").write_text(json.dumps(config))
-    stamp = subprocess.check_output(["/bin/ps", "-p", str(owner), "-o", "lstart="]).decode().strip()
+    stamp = subprocess.check_output(["/bin/ps", "-x", "-p", str(owner), "-o", "lstart="], env={"LC_ALL":"C","TZ":"UTC0"}).decode().strip()
     (root / "control.json").write_text(json.dumps(dict(parent=owner, stamp=stamp)))
     child = subprocess.Popen([str(app / "Contents/Helpers/ClaudeLinkHost"), "--latency", str(root)])
     helpers.append((child, root))

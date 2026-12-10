@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 ARCH="${1:-arm64}"
 [[ "$ARCH" == arm64 || "$ARCH" == x64 ]] || exit 2
 VERSION="$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("src/Launcher.App/Launcher.App.csproj").findtext(".//Version"))')"
+PACKAGE_VERSION="$VERSION"
+if [[ "${GITHUB_REF_NAME:-}" == codex/macos-proxy-test ]]; then PACKAGE_VERSION="$VERSION-proxy-test"; fi
 ROOT="$PWD"; TOOLS="$ROOT/.tools/mac-$ARCH"; OUT="$ROOT/artifacts/macos-$ARCH"; APP="$OUT/Claude Link.app"
 mkdir -p "$TOOLS" "$OUT"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
@@ -51,11 +53,11 @@ CORE_HASH="$(shasum -a 256 "$APP/Contents/Resources/sing-box" | awk '{print $1}'
 printf 'enum BuildInfo { static let coreHash = "%s" }\n' "$CORE_HASH" > "$OUT/HostBuildInfo.swift"
 TARGET_ARCH="$ARCH"; [[ "$ARCH" != x64 ]] || TARGET_ARCH=x86_64
 SWIFT=(xcrun swiftc -swift-version 5 -O -target "$TARGET_ARCH-apple-macos15.0" -parse-as-library)
-"${SWIFT[@]}" src/Launcher.Mac/Host.swift src/Launcher.Mac/LatencyHost.swift src/Launcher.Mac/TemporaryData.swift "$OUT/HostBuildInfo.swift" -o "$APP/Contents/Helpers/ClaudeLinkHost"
+"${SWIFT[@]}" src/Launcher.Mac/Host.swift src/Launcher.Mac/LatencyHost.swift src/Launcher.Mac/TemporaryData.swift src/Launcher.Mac/ProcessStamp.swift "$OUT/HostBuildInfo.swift" -o "$APP/Contents/Helpers/ClaudeLinkHost"
 /usr/bin/codesign --force --sign - "$APP/Contents/Helpers/ClaudeLinkHost"
 HOST_HASH="$(shasum -a 256 "$APP/Contents/Helpers/ClaudeLinkHost" | awk '{print $1}')"
 printf 'enum BuildInfo { static let version = "%s"; static let arch = "%s"; static let coreHash = "%s"; static let hostHash = "%s" }\n' "$VERSION" "$ARCH" "$CORE_HASH" "$HOST_HASH" > "$OUT/BuildInfo.swift"
-FILES=(src/Launcher.Mac/{Models,SubscriptionTraffic,NodePresentation,Utilities,Networking,Session,BrowserPrivacy,TemporaryData,BrowserEnvironment,FingerprintBrowser,Launcher,Updater,SingleInstance,Latency,Maintenance,AppState,Views,NodeCatalog,SubscriptionCatalog,LaunchConfirmationView,App}.swift)
+FILES=(src/Launcher.Mac/{Models,SubscriptionTraffic,NodePresentation,Utilities,Networking,Session,BrowserPrivacy,TemporaryData,BrowserEnvironment,FingerprintBrowser,Launcher,Updater,SingleInstance,Latency,Maintenance,AppState,Views,NodeCatalog,SubscriptionCatalog,LaunchConfirmationView,ProcessStamp,App}.swift)
 "${SWIFT[@]}" "${FILES[@]}" "$OUT/BuildInfo.swift" -o "$APP/Contents/MacOS/ClaudeLink" -framework SwiftUI -framework AppKit -framework Security -framework CryptoKit
 python3 - "$APP" "$VERSION" <<'PY'
 import sys,plistlib,pathlib
@@ -68,7 +70,7 @@ for size in 16 32 128 256 512; do sips -z "$size" "$size" src/Launcher.App/Asset
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 /usr/bin/codesign --force --sign - "$APP"
 /usr/bin/codesign --verify --deep --strict "$APP"
-"${SWIFT[@]}" src/Launcher.Mac/{Models,SubscriptionTraffic,NodePresentation,Utilities,Networking,Session,BrowserPrivacy,TemporaryData,BrowserEnvironment,FingerprintBrowser,Launcher,Updater,SingleInstance,Latency,Maintenance,AppState,Views,NodeCatalog,SubscriptionCatalog,LaunchConfirmationView,Tests}.swift "$OUT/BuildInfo.swift" -o "$APP/Contents/MacOS/ClaudeLinkTests" -framework SwiftUI -framework AppKit -framework Security -framework CryptoKit
+"${SWIFT[@]}" src/Launcher.Mac/{Models,SubscriptionTraffic,NodePresentation,Utilities,Networking,Session,BrowserPrivacy,TemporaryData,BrowserEnvironment,FingerprintBrowser,Launcher,Updater,SingleInstance,Latency,Maintenance,AppState,Views,NodeCatalog,SubscriptionCatalog,LaunchConfirmationView,ProcessStamp,Tests}.swift "$OUT/BuildInfo.swift" -o "$APP/Contents/MacOS/ClaudeLinkTests" -framework SwiftUI -framework AppKit -framework Security -framework CryptoKit
 /usr/bin/codesign --force --sign - "$APP/Contents/MacOS/ClaudeLinkTests"
 "$APP/Contents/MacOS/ClaudeLinkTests" "$OUT/native-results.json"
 python3 scripts/test-macos-latency.py "$APP" "$OUT/latency-results.json"
@@ -87,12 +89,12 @@ if kill -0 "$QUIT_PID" 2>/dev/null; then kill "$QUIT_PID"; echo 'Native graceful
 wait "$QUIT_PID"
 test -f "$OUT/shutdown-results.json"
 /usr/bin/codesign --verify --deep --strict "$APP"
-ditto -c -k --sequesterRsrc --keepParent "$APP" "$ROOT/artifacts/ClaudeLink-$VERSION-macos-$ARCH.zip"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$ROOT/artifacts/ClaudeLink-$PACKAGE_VERSION-macos-$ARCH.zip"
 DMG="$OUT/dmg"; mkdir -p "$DMG"; ditto "$APP" "$DMG/Claude Link.app"; ln -s /Applications "$DMG/Applications"
 DMG_OK=0
 for attempt in 1 2 3; do
-  if hdiutil create -volname "Claude Link $VERSION" -srcfolder "$DMG" -ov -format UDZO "$ROOT/artifacts/ClaudeLink-$VERSION-macos-$ARCH.dmg"; then DMG_OK=1; break; fi
+  if hdiutil create -volname "Claude Link $PACKAGE_VERSION" -srcfolder "$DMG" -ov -format UDZO "$ROOT/artifacts/ClaudeLink-$PACKAGE_VERSION-macos-$ARCH.dmg"; then DMG_OK=1; break; fi
   sleep "$((attempt*2))"
 done
 [[ "$DMG_OK" == 1 ]] || { echo 'DMG creation failed after bounded retries'; exit 1; }
-hdiutil verify "$ROOT/artifacts/ClaudeLink-$VERSION-macos-$ARCH.dmg"
+hdiutil verify "$ROOT/artifacts/ClaudeLink-$PACKAGE_VERSION-macos-$ARCH.dmg"

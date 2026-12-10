@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-struct RootStatus: Decodable { var state: String; var message: String; var ipv6Disabled: Bool; var zone: String; var pid: Int32 }
+struct RootStatus: Decodable { var state: String; var message: String; var ipv6Disabled: Bool; var zone: String; var pid: Int32; var restored: Bool? }
 struct PendingSession: Codable { var stage: String; var mailbox: String; var nonce: String }
 @MainActor final class Session {
     var process: Process?; var pending: PendingSession?; var tun = false
@@ -20,7 +20,8 @@ struct PendingSession: Codable { var stage: String; var mailbox: String; var non
         try AppPaths.write(Data(pending.nonce.utf8),to:URL(fileURLWithPath:pending.mailbox).appendingPathComponent("stop"))
         for _ in 0..<40 { if status(pending)?.state != "running" { break }; try await Task.sleep(for:.milliseconds(100)) }
         // A stopped status proves restoration. Failed/missing status requires root-owned recovery.
-        if status(pending)?.state != "stopped" {
+        let current = status(pending)
+        if current?.state != "stopped" && current?.restored != true {
             let host = pending.stage+"/ClaudeLinkHost"
             try await authorize("/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "+shellQuote(host)+" --recover "+shellQuote(pending.stage))
             guard status(pending)?.state == "stopped" else { throw ClientError.message("临时环境尚未恢复，请重新尝试恢复。") }
@@ -48,8 +49,11 @@ struct PendingSession: Codable { var stage: String; var mailbox: String; var non
         } else {
             let stage = "/private/var/db/ClaudeLink/Sessions/"+id
             let nonce = UUID().uuidString.replacingOccurrences(of:"-",with:"")+UUID().uuidString.replacingOccurrences(of:"-",with:"")
-            let stamp = try await Commands.run("/bin/ps",["-p",String(getpid()),"-o","lstart="])
-            let control: [String:Any] = ["parent":getpid(),"parentStamp":String(decoding:stamp.output,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines),"mailbox":mailbox.path,"nonce":nonce,"port":port,"disableIPv6":settings.DisableIPv6]
+            let pid = getpid()
+            guard let stamp = await Task.detached(operation: { ProcessStamp.read(pid) }).value else {
+                throw ClientError.message("无法确认启动器进程，尚未启动代理。")
+            }
+            let control: [String:Any] = ["parent":pid,"parentStamp":stamp,"mailbox":mailbox.path,"nonce":nonce,"port":port,"disableIPv6":settings.DisableIPv6]
             let controlPath = mailbox.appendingPathComponent("control.json"), controlData=try JSONSerialization.data(withJSONObject:control); try AppPaths.write(controlData,to:controlPath)
             defer { try? FileManager.default.removeItem(at:controlPath) }
             let host = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ClaudeLinkHost")

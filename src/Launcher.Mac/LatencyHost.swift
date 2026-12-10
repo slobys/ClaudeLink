@@ -5,16 +5,16 @@ import Darwin
 func latencyHostMain(_ path:String) throws {
     guard getuid() != 0 else { throw HostFailure.invalid("测速不可使用管理员身份。") }
     let root=URL(fileURLWithPath:path).standardizedFileURL
-    let temporary=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
+    let temporary=TemporaryData.systemTemp
     let name=root.lastPathComponent
     var st=stat()
-    guard root.deletingLastPathComponent() == temporary, name.hasPrefix("ClaudeLink-Latency-"),
+    guard root.deletingLastPathComponent().resolvingSymlinksInPath().path == temporary.path, name.hasPrefix("ClaudeLink-Latency-"),
           UUID(uuidString:String(name.dropFirst("ClaudeLink-Latency-".count))) != nil,
           lstat(root.path,&st)==0, (st.st_mode & S_IFMT)==S_IFDIR, st.st_uid==getuid(), st.st_mode & 0o777 == 0o700 else { throw HostFailure.invalid("测速目录无效。") }
     let data=try Data(contentsOf:root.appendingPathComponent("control.json"))
     guard let control=try JSONSerialization.jsonObject(with:data) as? [String:Any], let parent=control["parent"] as? Int32,
           let stamp=control["stamp"] as? String, parent>1,
-          try command("/bin/ps",["-p",String(parent),"-o","lstart="]) == stamp else { throw HostFailure.invalid("测速进程已退出。") }
+          ProcessStamp.read(parent) == stamp else { throw HostFailure.invalid("测速进程已退出或无法确认进程身份。") }
     let executable=URL(fileURLWithPath:CommandLine.arguments[0]).resolvingSymlinksInPath()
     let core=executable.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/sing-box")
     guard digest(try Data(contentsOf:core)) == BuildInfo.coreHash else { throw HostFailure.invalid("测速内核校验失败。") }
@@ -28,7 +28,7 @@ func latencyHostMain(_ path:String) throws {
     }
     let deadline=Date().addingTimeInterval(20*60)
     while process.isRunning && Date()<deadline && !FileManager.default.fileExists(atPath:root.appendingPathComponent("cancel").path) {
-        guard (try? command("/bin/ps",["-p",String(parent),"-o","lstart="])) == stamp else { break }
+        guard ProcessStamp.read(parent) == stamp else { break }
         Thread.sleep(forTimeInterval:0.25)
     }
 }

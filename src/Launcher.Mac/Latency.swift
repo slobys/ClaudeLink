@@ -96,7 +96,7 @@ enum NodeLatency {
 
     private func withCore(_ nodes:[ProxyNode],_ available:[ProxyNode],claude:Bool,invalid:(String)->Void,
         work:([String:String],URLSession,URL,Int,String) async throws -> Void) async throws {
-        let root=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("ClaudeLink-Latency-"+UUID().uuidString)
+        let root=TemporaryData.systemTemp.appendingPathComponent("ClaudeLink-Latency-"+UUID().uuidString, isDirectory:true)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700]); folder=root
         do {
             let port=try NodeLatency.freePort(), secret=UUID().uuidString.replacingOccurrences(of:"-",with:"")+UUID().uuidString.replacingOccurrences(of:"-",with:"")
@@ -112,11 +112,16 @@ enum NodeLatency {
             for id in plan["InvalidNodeIds"] as? [String] ?? [] { invalid(id) }
             guard !tags.isEmpty else { await stop(); return }
             try JSONSerialization.data(withJSONObject:config).write(to:root.appendingPathComponent("config.json"),options:.atomic)
-            let stamp=try await Commands.run("/bin/ps",["-p",String(getpid()),"-o","lstart="])
-            let control:[String:Any]=["parent":getpid(),"stamp":String(decoding:stamp.output,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)]
+            let pid = getpid()
+            guard let stamp = await Task.detached(operation: { ProcessStamp.read(pid) }).value else {
+                throw ClientError.message("无法确认测速的启动器进程。")
+            }
+            let control:[String:Any]=["parent":pid,"stamp":stamp]
             try JSONSerialization.data(withJSONObject:control).write(to:root.appendingPathComponent("control.json"))
             try Task.checkCancellation()
-            let child=Process(); child.executableURL=Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ClaudeLinkHost"); child.arguments=["--latency",root.path]; child.standardOutput=FileHandle.nullDevice; child.standardError=FileHandle.nullDevice
+            let child=Process(), diagnostic=Pipe()
+            child.executableURL=Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ClaudeLinkHost")
+            child.arguments=["--latency",root.path]; child.standardOutput=FileHandle.nullDevice; child.standardError=diagnostic
             try child.run(); process=child
             let configuration=URLSessionConfiguration.ephemeral; configuration.connectionProxyDictionary=[:]; configuration.urlCache=nil; configuration.httpMaximumConnectionsPerHost=NodeLatency.parallelism
             let client=URLSession(configuration:configuration); defer { client.invalidateAndCancel() }
@@ -127,7 +132,14 @@ enum NodeLatency {
                 if let (_,response)=try? await client.data(for:request), (response as? HTTPURLResponse)?.statusCode == 200 { ready=true; break }
                 try await Task.sleep(for:.milliseconds(100))
             }
-            guard ready else { throw ClientError.message("测速内核未能启动，请稍后重试。") }
+            guard ready else {
+                if !child.isRunning {
+                    let message = String(decoding: diagnostic.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !message.isEmpty { throw ClientError.message(message) }
+                }
+                throw ClientError.message("测速内核未能启动，请稍后重试。")
+            }
             try? FileManager.default.removeItem(at:root.appendingPathComponent("config.json"))
             try await work(tags,client,base,proxyPort,secret)
             await stop()
@@ -169,6 +181,7 @@ extension AppState {
                 if state != .running { completed+=1 }
             }; log("节点 HTTP 延迟测试完成。",.success) }
             catch is CancellationError { log("测速已取消，已完成的结果已保留。",.info) }
+            catch let error as ClientError { fail(error.localizedDescription) }
             catch { fail("测速未完成，请检查网络或稍后重试。") }
         }
     }

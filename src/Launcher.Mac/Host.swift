@@ -9,7 +9,7 @@ struct HostControl: Codable {
 }
 struct IPv6Original: Codable { var service: String; var mode: String }
 struct HostJournal: Codable { var ipv6: [IPv6Original] = []; var originalZone: String?; var appliedZone: String?; var corePID: Int32?; var coreStamp: String? }
-struct HostStatus: Codable { var state = "starting"; var message = ""; var ipv6Disabled = false; var zone = ""; var pid = getpid() }
+struct HostStatus: Codable { var state = "starting"; var message = ""; var ipv6Disabled = false; var zone = ""; var pid = getpid(); var restored = false }
 enum HostFailure: Error { case invalid(String) }
 func digest(_ bytes: Data) -> String { SHA256.hash(data:bytes).map { String(format:"%02x",$0) }.joined() }
 func command(_ path: String,_ arguments: [String]) throws -> String {
@@ -73,11 +73,11 @@ func hostMain() throws {
     let lock = open("/var/run/com.slobys.claudelink.lock",O_CREAT|O_RDWR|O_NOFOLLOW,0o600)
     guard lock >= 0, flock(lock,LOCK_EX|LOCK_NB) == 0 else { throw HostFailure.invalid("已有 TUN 会话正在运行。") }; defer { close(lock) }
     if action == "--recover" {
-        if let pid=journal.corePID, let stamp=journal.coreStamp, (try? command("/bin/ps",["-p",String(pid),"-o","lstart="])) == stamp {
+        if let pid=journal.corePID, let stamp=journal.coreStamp, ProcessStamp.read(pid) == stamp {
             kill(pid,SIGTERM); for _ in 0..<40 { if kill(pid,0) != 0 { break }; Thread.sleep(forTimeInterval:0.1) }
-            if (try? command("/bin/ps",["-p",String(pid),"-o","lstart="])) == stamp { kill(pid,SIGKILL) }
+            if ProcessStamp.read(pid) == stamp { kill(pid,SIGKILL) }
         }
-        try restore(stage,&journal); try atomic(HostStatus(state:"stopped",message:"临时环境已恢复。"),statusPath,0o644)
+        try restore(stage,&journal); try atomic(HostStatus(state:"stopped",message:"临时环境已恢复。",restored:true),statusPath,0o644)
         for name in ["config.json","control.json","core.log","sing-box"] { try? FileManager.default.removeItem(at:stage.appendingPathComponent(name)) }; return
     }
     guard action == "--run" else { throw HostFailure.invalid("操作无效。") }
@@ -88,6 +88,7 @@ func hostMain() throws {
     let process = Process(); var status = HostStatus()
     var cleanupError: Error?
     do {
+        guard ProcessStamp.read(control.parent) == control.parentStamp else { throw HostFailure.invalid("启动器进程已结束，未启动代理。") }
         try atomic(journal,journalPath)
         if control.disableIPv6 {
             let services = try activeServices(); guard !services.isEmpty else { throw HostFailure.invalid("未找到活动物理网络服务。") }
@@ -98,11 +99,15 @@ func hostMain() throws {
         let log = stage.appendingPathComponent("core.log"); FileManager.default.createFile(atPath:log.path,contents:nil,attributes:[.posixPermissions:0o600]); let handle = try FileHandle(forWritingTo:log)
         process.executableURL=core; process.arguments=["run","-c",stage.appendingPathComponent("config.json").path]; process.standardOutput=handle; process.standardError=handle
         process.environment=["PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":"/var/root","LANG":"en_US.UTF-8"]; try process.run()
-        journal.corePID=process.processIdentifier; journal.coreStamp=try command("/bin/ps",["-p",String(process.processIdentifier),"-o","lstart="]); try atomic(journal,journalPath)
+        let corePID = process.processIdentifier
+        guard let coreStamp = ProcessStamp.read(corePID) else {
+            throw HostFailure.invalid("代理内核启动后立即退出，请检查端口或节点配置。")
+        }
+        journal.corePID=corePID; journal.coreStamp=coreStamp; try atomic(journal,journalPath)
         status.state="running"; try atomic(status,statusPath,0o644)
         while process.isRunning {
             if readMailbox(control.mailbox+"/stop") == control.nonce { break }
-            if (try? command("/bin/ps",["-p",String(control.parent),"-o","lstart="])) != control.parentStamp { break }
+            if ProcessStamp.read(control.parent) != control.parentStamp { break }
             if let request = readMailbox(control.mailbox+"/zone"), request.hasPrefix(control.nonce+"\n") {
                 let requested = String(request.dropFirst(65))
                 if requested != status.zone, TimeZone.knownTimeZoneIdentifiers.contains(requested) {
@@ -115,10 +120,13 @@ func hostMain() throws {
         }
         if process.isRunning { process.terminate(); for _ in 0..<40 { if !process.isRunning { break }; Thread.sleep(forTimeInterval:0.1) }; if process.isRunning { kill(process.processIdentifier,SIGKILL) }; process.waitUntilExit() }
         try? handle.close()
-        if readMailbox(control.mailbox+"/stop") != control.nonce, (try? command("/bin/ps",["-p",String(control.parent),"-o","lstart="])) == control.parentStamp { cleanupError = HostFailure.invalid("代理内核已退出，请重新连接并检查节点。") }
+        if readMailbox(control.mailbox+"/stop") != control.nonce, ProcessStamp.read(control.parent) == control.parentStamp { cleanupError = HostFailure.invalid("代理内核已退出，请重新连接并检查节点。") }
     } catch { cleanupError = error; if process.isRunning { process.terminate(); process.waitUntilExit() } }
-    do { try restore(stage,&journal) } catch { cleanupError = error }
-    status.state = cleanupError == nil ? "stopped" : "failed"; status.message = cleanupError == nil ? "会话已结束，临时环境已恢复。" : "会话失败；若临时环境未恢复，请重新打开启动器恢复。"
+    do { try restore(stage,&journal); status.restored = true } catch { cleanupError = error }
+    status.state = cleanupError == nil ? "stopped" : "failed"
+    if case .invalid(let message)? = cleanupError as? HostFailure { status.message = message }
+    else if cleanupError != nil { status.message = "代理启动或恢复失败，请检查端口和管理员授权。" }
+    else { status.message = "会话已结束，临时环境已恢复。" }
     try atomic(status,statusPath,0o644)
     if journal.ipv6.isEmpty && journal.originalZone == nil { for name in ["config.json","control.json","core.log","sing-box"] { try? FileManager.default.removeItem(at:stage.appendingPathComponent(name)) } }
 }
@@ -128,6 +136,7 @@ func hostMain() throws {
             if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--watch-browser" { await TemporaryData.watchBrowser(CommandLine.arguments[2]) }
             else if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--latency" { try latencyHostMain(CommandLine.arguments[2]) }
             else { try hostMain() }
-        } catch { fputs("Claude Link 后台操作失败，请检查授权、节点及恢复记录。\n",stderr); exit(1) }
+        } catch HostFailure.invalid(let message) { fputs(message + "\n",stderr); exit(1) }
+        catch { fputs("Claude Link 后台操作失败，请检查授权、节点及恢复记录。\n",stderr); exit(1) }
     }
 }
