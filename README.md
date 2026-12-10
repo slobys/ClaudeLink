@@ -45,9 +45,19 @@ Claude Link 用来自动完成使用 Claude Code 前的网络与环境准备。�
 | Mac，Apple 芯片（M 系列） | [Apple 芯片 DMG](https://github.com/slobys/ClaudeLink/releases/download/v1.8.1/ClaudeLink-1.8.1-macos-arm64.dmg) |
 | Mac，Intel 芯片 | [Intel DMG](https://github.com/slobys/ClaudeLink/releases/download/v1.8.1/ClaudeLink-1.8.1-macos-x64.dmg) |
 
-Windows 下载后运行 EXE；Mac 打开 DMG，把应用拖入“应用程序”。不需要预装 .NET。便携版和其他版本见 [发布页](https://github.com/slobys/ClaudeLink/releases)。
+Windows 下载后运行 EXE。安装包已包含所需的 .NET 运行组件。[便携版和历史版本](https://github.com/slobys/ClaudeLink/releases)
 
-Mac 需要 macOS 15 或更新版本，当前安装包尚未通过 Apple 公证；首次打开请按 [Mac 安装指南](docs/macOS.md) 操作。
+### Mac 安装与首次打开
+
+需要 **macOS 15 或更新版本**。当前 Mac 安装包使用免费的临时签名（ad-hoc），尚未通过 Apple 公证。用户可以免费安装和测试。
+
+1. 选择对应芯片的 DMG，核对下载来源和 SHA-256。测试包请核对随包提供的校验值。[正式版 SHA-256](https://github.com/slobys/ClaudeLink/releases/download/v1.8.1/SHA256.json)
+2. 打开 DMG，把 Claude Link 拖入「应用程序」，再从「应用程序」双击打开。
+3. 如果系统提示「无法验证开发者」或「Apple 无法检查是否包含恶意软件」，打开 **系统设置 → 隐私与安全性 → 仍要打开**，再确认「打开」。此确认只适用于 Claude Link。[Apple 官方操作说明](https://support.apple.com/en-us/102445)
+
+如果提示「App 已损坏」或「将损坏你的电脑」，先停止打开并核对安装包。如果单位管理的 Mac 没有「仍要打开」，请联系设备管理员。
+
+打开后可先到「节点管理」使用「一键测速」。启用 TUN 连接时，按 macOS 的提示完成管理员授权。[Mac 安装与使用指南](docs/macOS.md)
 
 ## 开始使用
 
